@@ -496,11 +496,22 @@
                         <button class="btn btn-primary" onclick="openModal('ledger-modal')">+ Register Supplier Entity Profile</button>
                     </div>
                 </div>
+                <div class="card" style="margin-bottom:15px; border-left:4px solid var(--purple);">
+                    <h5 style="margin-bottom:8px;">🔎 Find Dealer Ledger by Invoice Number</h5>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                        <input type="text" id="ledger-invoice-search" class="form-control" style="flex:1; min-width:220px;" placeholder="Enter invoice / voucher number..." oninput="searchLedgerByInvoiceNo()">
+                        <button class="btn btn-purple" onclick="searchLedgerByInvoiceNo()">Search Invoice</button>
+                        <button class="btn" style="background:#e2e8f0;" onclick="clearLedgerInvoiceSearch()">Clear</button>
+                    </div>
+                    <div id="ledger-invoice-search-results" style="margin-top:10px;"></div>
+                </div>
                 <div class="ledger-form-grid">
                     <div class="form-group" style="margin-bottom:0;"><label>Firm Name</label><input type="text" id="firmName" class="form-control" placeholder="Enter Firm Name"></div>
                     <div class="form-group" style="margin-bottom:0;"><label>Contact Mobile Line</label><input type="text" id="dealerPhone" class="form-control" placeholder="Enter Phone"></div>
-                    <div class="form-group" style="margin-bottom:0;"><label>Opening Principal Bal (₹)</label><input type="number" id="openingBal" class="form-control" value="0"></div>
-                    <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end;"><button class="btn btn-success" style="width:100%;" onclick="calculateLedgerStatementEngine()">Regenerate Statement Matrix</button></div>
+                    <div class="form-group" style="margin-bottom:0;"><label>Opening Principal Bal (₹)</label><input type="number" id="openingBal" class="form-control" value="0" oninput="calculateLedgerStatementEngine(); saveActiveDealerLedger(false)"></div>
+                    <div class="form-group" style="margin-bottom:0; display:flex; align-items:flex-end; gap:6px;">
+                        <button class="btn btn-success" style="width:100%;" onclick="saveActiveDealerLedger()">💾 Save Ledger</button>
+                    </div>
                 </div>
                 <div class="dealer-info-banner">
                     <div><strong>Active Selected Firm Name:</strong> <span id="lblFirm">-</span></div>
@@ -1844,10 +1855,13 @@ NET PROFORMA VALUE PROJECTION   : ${document.getElementById('quote-grandtotal').
             const firmName = document.getElementById('firmName'); if(firmName) firmName.value = d.title;
             const dealerPhone = document.getElementById('dealerPhone'); if(dealerPhone) dealerPhone.value = d.phone;
             const lblFirm = document.getElementById('lblFirm'); if(lblFirm) lblFirm.innerText = d.title;
+            const openingBal = document.getElementById('openingBal'); if(openingBal) openingBal.value = Number(d.openingBal || 0);
 
             const tbody = document.getElementById('ledger-entries-body');
             if(!tbody) return;
             tbody.innerHTML = '';
+            tbody.oninput = function() { calculateLedgerStatementEngine(); saveActiveDealerLedger(false); };
+            tbody.onblur = function() { saveActiveDealerLedger(false); };
 
             if(d.entries && d.entries.length > 0) {
                 d.entries.forEach(entry => {
@@ -1859,7 +1873,7 @@ NET PROFORMA VALUE PROJECTION   : ${document.getElementById('quote-grandtotal').
                         <td contenteditable="true">${entry.vchNo}</td>
                         <td contenteditable="true" class="text-right">${entry.debit.toFixed(2)}</td>
                         <td contenteditable="true" class="text-right">${entry.credit.toFixed(2)}</td>
-                        <td><button class="btn btn-danger" style="padding:2px 6px; font-size:11px;" onclick="this.closest('tr').remove(); calculateLedgerStatementEngine();">X</button></td>
+                        <td><button class="btn btn-danger" style="padding:2px 6px; font-size:11px;" onclick="this.closest('tr').remove(); calculateLedgerStatementEngine(); saveActiveDealerLedger(false);">X</button></td>
                     `;
                     tbody.appendChild(tr);
                 });
@@ -1868,6 +1882,8 @@ NET PROFORMA VALUE PROJECTION   : ${document.getElementById('quote-grandtotal').
         }
 
         function commitNewDealerProfileRecord() {
+            // Commit the currently open account before switching to a newly created dealer.
+            if(activeSelectedDealerId) saveActiveDealerLedger(false);
             const modalTitle = document.getElementById('modal-dealer-title');
             const t = modalTitle ? modalTitle.value.trim() : '';
             const modalPhone = document.getElementById('modal-dealer-phone');
@@ -1895,9 +1911,89 @@ NET PROFORMA VALUE PROJECTION   : ${document.getElementById('quote-grandtotal').
                 <td contenteditable="true"></td>
                 <td contenteditable="true" class="text-right">0.00</td>
                 <td contenteditable="true" class="text-right">0.00</td>
-                <td><button class="btn btn-danger" style="padding:2px 6px; font-size:11px;" onclick="this.closest('tr').remove(); calculateLedgerStatementEngine();">X</button></td>
+                <td><button class="btn btn-danger" style="padding:2px 6px; font-size:11px;" onclick="this.closest('tr').remove(); calculateLedgerStatementEngine(); saveActiveDealerLedger(false);">X</button></td>
             `;
             tbody.appendChild(tr);
+            tbody.oninput = function() { calculateLedgerStatementEngine(); saveActiveDealerLedger(false); };
+            saveActiveDealerLedger(false);
+        }
+
+        function collectLedgerRowsFromBoard() {
+            const rows = document.querySelectorAll('#ledger-entries-body tr');
+            const entries = [];
+            rows.forEach(tr => {
+                const tds = tr.querySelectorAll('td');
+                if(tds.length < 6) return;
+                const read = i => (tds[i].innerText || '').trim();
+                const debit = parseFloat(read(4).replace(/[^0-9.-]+/g, '')) || 0;
+                const credit = parseFloat(read(5).replace(/[^0-9.-]+/g, '')) || 0;
+                if(read(0) || read(1) || read(3) || debit || credit) {
+                    entries.push({ date:read(0), particulars:read(1), vchType:read(2), vchNo:read(3), debit, credit });
+                }
+            });
+            return entries;
+        }
+
+        function saveActiveDealerLedger(showMessage = true) {
+            if(!activeSelectedDealerId) {
+                if(showMessage) alert('Please select a dealer profile before saving ledger entries.');
+                return false;
+            }
+            const dealer = dealers.find(d => d.id === activeSelectedDealerId);
+            if(!dealer) return false;
+            const firmName = document.getElementById('firmName');
+            const dealerPhone = document.getElementById('dealerPhone');
+            const openingBal = document.getElementById('openingBal');
+            if(firmName && firmName.value.trim()) dealer.title = firmName.value.trim();
+            if(dealerPhone) dealer.phone = dealerPhone.value.trim();
+            dealer.openingBal = openingBal ? (parseFloat(openingBal.value) || 0) : (dealer.openingBal || 0);
+            dealer.entries = collectLedgerRowsFromBoard();
+            try {
+                saveStateToLocalDisk();
+                if(showMessage) alert('Ledger saved successfully. Existing entries have been retained.');
+                return true;
+            } catch(err) {
+                console.error('Ledger save failed:', err);
+                if(showMessage) alert('Ledger could not be saved. Please export a backup and check browser storage.');
+                return false;
+            }
+        }
+
+        function searchLedgerByInvoiceNo() {
+            const input = document.getElementById('ledger-invoice-search');
+            const results = document.getElementById('ledger-invoice-search-results');
+            if(!input || !results) return;
+            const query = input.value.trim().toLowerCase();
+            if(!query) { results.innerHTML = '<span style="color:var(--text-muted);">Enter an invoice or voucher number to search.</span>'; return; }
+            const matches = [];
+            dealers.forEach(dealer => (dealer.entries || []).forEach(entry => {
+                const invoiceNo = String(entry.vchNo || '').toLowerCase();
+                const details = String(entry.particulars || '').toLowerCase();
+                if(invoiceNo.includes(query) || details.includes(query)) matches.push({dealer, entry});
+            }));
+            if(!matches.length) {
+                results.innerHTML = '<span style="color:var(--danger);">No dealer ledger entry found for this invoice / voucher number.</span>';
+                return;
+            }
+            results.innerHTML = '<div style="overflow-x:auto;"><table><thead><tr><th>Dealer</th><th>Date</th><th>Particulars</th><th>Voucher / Invoice No.</th><th>Debit</th><th>Credit</th><th>Action</th></tr></thead><tbody>' +
+                matches.map((m, i) => `<tr><td>${escapeLedgerText(m.dealer.title)}</td><td>${escapeLedgerText(m.entry.date || '')}</td><td>${escapeLedgerText(m.entry.particulars || '')}</td><td><strong>${escapeLedgerText(m.entry.vchNo || '')}</strong></td><td>₹${(Number(m.entry.debit)||0).toFixed(2)}</td><td>₹${(Number(m.entry.credit)||0).toFixed(2)}</td><td><button class="btn btn-primary" style="padding:4px 8px;" onclick="openDealerFromInvoiceSearch(${m.dealer.id})">Open Ledger</button></td></tr>`).join('') + '</tbody></table></div>';
+        }
+
+        function escapeLedgerText(value) {
+            return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+        }
+
+        function openDealerFromInvoiceSearch(dealerId) {
+            // Save current account before loading another account.
+            if(activeSelectedDealerId && activeSelectedDealerId !== dealerId) saveActiveDealerLedger(false);
+            loadDealerLedgerToBoard(dealerId);
+        }
+
+        function clearLedgerInvoiceSearch() {
+            const input = document.getElementById('ledger-invoice-search');
+            const results = document.getElementById('ledger-invoice-search-results');
+            if(input) input.value = '';
+            if(results) results.innerHTML = '';
         }
 
         function calculateLedgerStatementEngine() {
